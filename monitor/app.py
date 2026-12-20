@@ -75,17 +75,11 @@ def create_app(config_path=None):
         if not (request.path == "/api" or request.path.startswith("/api/")):
             return error
         messages = {404: "Not found.", 405: "Method not allowed.",
-                    413: "Request body is too large. Shorten the input and try again."}
-        response = jsonify(error=messages.get(error.code, "Request could not be processed."))
-        response.status_code = error.code or 500
-        if error.code == 413:
-            response.headers["Connection"] = "close"
-        return response
-
-    @app.errorhandler(500)
-    def unexpected_error(error):
-        response = jsonify(error="Unexpected server error. Check the monitor's logs.")
-        response.status_code = 500
+                    413: "Request body is too large. Shorten the input and try again.",
+                    500: "Unexpected server error. Check the monitor's logs."}
+        response = error.get_response()
+        response.set_data(app.json.dumps({"error": messages.get(error.code, "Request could not be processed.")}))
+        response.content_type = "application/json"
         return response
 
     def version():

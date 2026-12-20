@@ -61,11 +61,13 @@ class MonitorTests(unittest.TestCase):
         self.login()
         result = self.client.get("/api/hosts")
         self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["refresh_seconds"], 10)
         self.assertNotIn("test-token-secret", result.text)
         self.assertNotIn("access_key_hash", result.text)
 
     def test_secure_mode_and_cookie(self):
-        with patch.dict(os.environ, {"PHM_LOCAL_HTTP": "0"}):
+        with patch.dict(os.environ):
+            os.environ.pop("PHM_LOCAL_HTTP", None)
             app = create_app(self.path)
         client = app.test_client()
         self.assertEqual(client.get("/").status_code, 400)
@@ -231,9 +233,11 @@ class MonitorTests(unittest.TestCase):
         headers = self.login()
         wrong_method = self.client.put("/api/hosts", json=host(), headers=headers)
         self.assertEqual((wrong_method.status_code, wrong_method.json["error"]), (405, "Method not allowed."))
+        self.assertIn("GET", wrong_method.headers["Allow"])
         too_large = self.client.post("/api/login", data=b"x" * 70000, headers={"Content-Type": "application/json"})
         self.assertEqual(too_large.status_code, 413)
         self.assertIn("too large", too_large.json["error"])
+        self.assertNotIn("Connection", too_large.headers)
         self.assertNotIn("<html", self.client.get("/api/missing").text.lower())
         page = self.client.get("/missing-page")
         self.assertEqual(page.status_code, 404)

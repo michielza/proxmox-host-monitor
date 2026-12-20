@@ -1,7 +1,7 @@
-# Run the project's documented checks (README "Development"):
+# Run the project's documented checks (README "Checks and review"):
 #   python -m unittest discover -s tests -v
 #   node --test tests/test_ui.cjs
-# Kept intentionally simple: one matrix job, no caching, no publishing.
+# One job, no caching or publishing.
 name: tests
 
 on:

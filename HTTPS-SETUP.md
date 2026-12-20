@@ -59,7 +59,7 @@ Verify the issuing chain, IP subjectAltName, validity dates and private-key perm
 
 ## Activate HTTPS
 
-Customize `deploy/nginx-https-ip.conf`, using the same IP and certificate name, then replace the monitor's bootstrap site. Install `deploy/https.conf` as `/etc/systemd/system/proxmox-host-monitor.service.d/https.conf`. This enables secure cookies and disables the app's tunnel-only plaintext exception. The base service must keep its loopback bind.
+Customize `deploy/nginx-https-ip.conf`, using the same IP and certificate name, then replace the monitor's bootstrap site. The supplied service enables secure cookies and disables the app's tunnel-only plaintext exception by default. For an older installed service, install `deploy/https.conf` as `/etc/systemd/system/proxmox-host-monitor.service.d/https.conf`. The base service must keep its loopback bind.
 
 Gunicorn accepts `X-Forwarded-Proto: https` only from the explicitly allowed loopback proxy. nginx overwrites that header and removes alternate scheme headers supplied by clients. Host forwarding is fixed to the configured public IP. The HTTPS-only app rejects direct plaintext access; the old plain HTTP SSH preview will therefore stop working after activation.
 
@@ -74,7 +74,7 @@ Run `nginx -t`, reload systemd, restart the monitor, and reload nginx. Verify al
 
 The existing Flask login throttle sees nginx's loopback address; users share that login-attempt bucket. No forwarded-client-IP middleware is introduced in this deployment. The intended deployment uses a shared administrative key, not independent user accounts.
 
-If activation fails, restore the previous nginx site and remove only this deployment's app drop-in, then reload systemd and restart the app. Recheck the former loopback service. Preserve issued certificates and logs for diagnosis.
+If activation fails, restore the previous nginx site and backed-up service configuration, then reload systemd and restart the app. Recheck the former loopback service. Preserve issued certificates and logs for diagnosis.
 
 ## Automatic renewal
 
