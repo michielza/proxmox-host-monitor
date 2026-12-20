@@ -25,12 +25,29 @@ function labels(target, host, key) {
   const value = host.labels?.[key];
   if (value) target.append(node("span", value, "label"));
 }
+async function readJson(response) {
+  try {
+    const data = await response.json();
+    return data && typeof data === "object" ? data : null;
+  } catch (error) { return null; }
+}
+function errorMessage(response, data) {
+  if (data && typeof data.error === "string" && data.error) return data.error;
+  return `Request failed (${response.status}).`;
+}
 async function api(path, options = {}) {
   const headers = {"Content-Type": "application/json", "X-CSRF-Token": state.csrf};
-  const response = await fetch(path, {...options, headers, cache: "no-store", credentials: "same-origin"});
-  const data = await response.json();
+  let response;
+  try {
+    response = await fetch(path, {...options, headers, cache: "no-store", credentials: "same-origin"});
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("Cannot reach the monitor.");
+  }
+  const data = await readJson(response);
   if (response.status === 401 && path !== "/api/login") lock();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(errorMessage(response, data));
+  if (!data) throw new Error("The monitor returned an unreadable response.");
   return data;
 }
 function stop() {
@@ -403,9 +420,9 @@ document.addEventListener("visibilitychange", () => {
 (async () => {
   try {
     const response = await fetch("/api/session", {cache: "no-store"});
-    const data = await response.json();
-    if (response.ok && data.authenticated) {state.csrf = data.csrf; await unlock();}
+    const data = await readJson(response);
+    if (response.ok && data?.authenticated) {state.csrf = data.csrf; await unlock();}
     else if (response.status === 401) lock();
-    else throw new Error(data.error || "Cannot load monitor.");
+    else throw new Error(errorMessage(response, data));
   } catch (error) {$("startup-error").hidden=false; $("startup-error").textContent=error.message;}
 })();

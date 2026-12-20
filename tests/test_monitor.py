@@ -225,6 +225,48 @@ class MonitorTests(unittest.TestCase):
         self.path.unlink()
         self.assertEqual(self.client.get("/api/session").status_code, 503)
 
+    def test_framework_errors_return_json(self):
+        missing = self.client.get("/api/missing")
+        self.assertEqual((missing.status_code, missing.json["error"]), (404, "Not found."))
+        headers = self.login()
+        wrong_method = self.client.put("/api/hosts", json=host(), headers=headers)
+        self.assertEqual((wrong_method.status_code, wrong_method.json["error"]), (405, "Method not allowed."))
+        too_large = self.client.post("/api/login", data=b"x" * 70000, headers={"Content-Type": "application/json"})
+        self.assertEqual(too_large.status_code, 413)
+        self.assertIn("too large", too_large.json["error"])
+        self.assertNotIn("<html", self.client.get("/api/missing").text.lower())
+        page = self.client.get("/missing-page")
+        self.assertEqual(page.status_code, 404)
+        self.assertNotIn("Not found.", page.text)
+
+    def test_unexpected_error_returns_json_500(self):
+        self.login()
+        with patch("monitor.app.public_host", side_effect=RuntimeError("boom")), \
+                patch.object(self.app.logger, "error"):
+            self.app.testing = False
+            try:
+                result = self.client.get("/api/hosts")
+            finally:
+                self.app.testing = True
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.json["error"], "Unexpected server error. Check the monitor's logs.")
+        self.assertNotIn("boom", result.text)
+
+    def test_config_write_failure_returns_json_503(self):
+        headers = self.login()
+        modified = host()
+        modified["token_secret"] = ""
+        modified["labels"] = {"ram": "ECC"}
+        with patch("monitor.config.Store.write", side_effect=OSError("disk full")):
+            result = self.client.post("/api/hosts", json=modified, headers=headers)
+        self.assertEqual(result.status_code, 503)
+        self.assertIn("Could not save the configuration", result.json["error"])
+        self.assertNotIn("disk full", result.text)
+        with patch("monitor.config.Store.write", side_effect=OSError("disk full")):
+            result = self.client.delete("/api/hosts/server-01", headers=headers)
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(len(self.store.load()["hosts"]), 1)
+
     def test_ipv6_loopback_and_hostname_confusion(self):
         response = self.client.get("/", base_url="http://[::1]:8080", environ_overrides={"REMOTE_ADDR": "::1"})
         self.assertEqual(response.status_code, 200)

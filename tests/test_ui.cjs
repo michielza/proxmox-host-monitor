@@ -17,6 +17,8 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.text = ""; this.children = children; }
   setAttribute(name, value) { this.attributes[name] = value; }
+  reset() {}
+  focus() {}
 }
 
 function app() {
@@ -138,6 +140,36 @@ test("RAM uses available then free, accepts zero and rejects invalid values", ()
     a.run("renderStats(input)", stats([], {free: value, total: GiB, used: 1}));
     assert.equal(a.get("ram-value").textContent, "—");
   }
+});
+
+test("api reports readable errors for JSON, non-JSON and network failures", async () => {
+  const a = app();
+  const reply = (status, ok, body) => async () => ({status, ok, json: async () => JSON.parse(body)});
+  a.run("fetch = async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; };");
+  await assert.rejects(a.run('api("/api/hosts")'), error => error.name === "AbortError");
+  a.run("state.selected = {id: 'x'}; state.csrf = 'token';");
+  a.run("fetch = input;", reply(503, false, '{"error":"Configuration is unavailable."}'));
+  await assert.rejects(a.run('api("/api/hosts")'), /Configuration is unavailable\./);
+  a.run("fetch = input;", reply(502, false, "<html>Bad Gateway</html>"));
+  await assert.rejects(a.run('api("/api/hosts")'), /^Error: Request failed \(502\)\.$/);
+  a.run("fetch = async () => { throw new TypeError('Failed to fetch'); };");
+  await assert.rejects(a.run('api("/api/hosts")'), /Cannot reach the monitor\./);
+  a.run("fetch = input;", reply(200, true, "not json"));
+  await assert.rejects(a.run('api("/api/hosts")'), /unreadable response/);
+  a.run("fetch = input;", reply(200, true, '{"hosts":[]}'));
+  assert.deepEqual(await a.run('api("/api/hosts")'), {hosts: []});
+});
+
+test("api locks the view on 401 but keeps working for the login endpoint", async () => {
+  const a = app();
+  a.run("state.csrf = 'token'; $('shell').hidden = false;");
+  a.run("fetch = async () => ({status: 401, ok: false, json: async () => ({error: 'Access key required.'})});");
+  await assert.rejects(a.run('api("/api/hosts")'), /Access key required\./);
+  assert.equal(a.run("state.csrf"), "");
+  assert.equal(a.get("shell").hidden, true);
+  a.run("fetch = async () => ({status: 401, ok: false, json: async () => ({error: 'Incorrect access key.'})});");
+  await assert.rejects(a.run('api("/api/login", {method: "POST"})'), /Incorrect access key\./);
+  assert.equal(a.get("login").hidden, false);
 });
 
 test("version formatting and stale details reset when changing host", () => {
