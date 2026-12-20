@@ -67,10 +67,18 @@ class PingTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == "Linux", "Linux unprivileged ICMP integration")
     def test_real_linux_loopback_ipv4_and_ipv6(self):
-        for address in ("127.0.0.1", "[::1]"):
-            value = ping({"url": "https://" + address})
-            self.assertIsInstance(value, (int, float))
-            self.assertGreaterEqual(value, 0)
+        targets = (("127.0.0.1", socket.AF_INET, socket.IPPROTO_ICMP),
+                   ("[::1]", socket.AF_INET6, socket.IPPROTO_ICMPV6))
+        for address, family, protocol in targets:
+            with self.subTest(address=address):
+                try:
+                    with socket.socket(family, socket.SOCK_DGRAM, protocol):
+                        pass
+                except PermissionError:
+                    self.skipTest("OS does not permit unprivileged ICMP sockets")
+                value = ping({"url": "https://" + address})
+                self.assertIsInstance(value, (int, float))
+                self.assertGreaterEqual(value, 0)
 
 
 if __name__ == "__main__":

@@ -8,13 +8,13 @@ A small, self-hosted, read-only Proxmox resource monitor. CPU, RAM and storage f
 - CPU model, sockets, cores, threads and current usage.
 - RAM total, used and available. When the API omits available memory (as on PVE 8), the main readout shows explicitly labelled free memory instead. Available memory includes reclaimable cache; free memory does not. Selection depends on reported fields, not the version number. Missing values remain unavailable rather than being estimated from total minus used.
 - Proxmox VE release directly beneath the server name; hover over it for the full API-reported package/build string.
-- Every API-visible Proxmox storage entry, including inactive entries, with its individual capacity. Rows are sorted naturally by storage name so API response ordering cannot shuffle them during refresh. Shared backing disks are never summed.
+- Every API-visible Proxmox storage entry, including inactive entries, with its individual capacity. Usage is highlighted in amber from 85% and red from 95%. Rows are sorted naturally by storage name so API response ordering cannot shuffle them during refresh. Shared backing disks are never summed.
 - Running/stopped VM and container counts, with templates excluded.
 - Reported physical/bond interface state and one ICMP ping from the monitoring machine.
 - Custom labels for the server, CPU, RAM, storage entries and interfaces.
 - A small configuration page for server connections, grouping and labels.
 
-Only the selected server is sampled, ten seconds after the previous request completes, while the monitor page is visible. After three consecutive failed requests, automatic retries slow to thirty seconds; manual Refresh and returning to the page still try immediately. A successful request restores ten-second sampling. Configuration and hidden tabs pause sampling. CPU, RAM and ping charts hold at most five minutes in browser memory. Switching servers or reloading clears the buffer; failures and pauses create gaps. No background collector or metrics database runs.
+Only the selected server is sampled, at the interval returned by the host-list API (currently ten seconds) after the previous request completes, while the monitor page is visible. After three consecutive failed requests, automatic retries use an interval of at least thirty seconds; manual Refresh and returning to the page still try immediately. A successful request restores the normal sampling interval. Configuration and hidden tabs pause sampling. CPU, RAM and ping charts hold at most five minutes in browser memory. Switching servers or reloading clears the buffer; failures and pauses create gaps. No background collector or metrics database runs.
 
 ## Development status
 
@@ -47,7 +47,7 @@ Keys are stored as salted scrypt hashes. Successful entry creates a signed, Http
 
 Configuration updates hold a sidecar file lock across the entire read-modify-write transaction. This serializes web edits and CLI key rotation across processes, preventing lost updates. Hash generation happens before taking the lock. Use local filesystem storage for the private config and run operator commands as its owning service account. The sidecar is part of runtime state and must not be removed while writers are running.
 
-For normal deployment, omit `PHM_LOCAL_HTTP`, keep Gunicorn bound to loopback, and put an HTTPS reverse proxy in front. It must overwrite `X-Forwarded-Proto` with the actual external scheme and preserve the Host header. Gunicorn trusts forwarded scheme headers only from loopback by default. Use a dedicated unprivileged service user; the application does not need sudo. The reviewed [HTTPS deployment guide](HTTPS-SETUP.md) includes nginx, IP-certificate issuance and automatic renewal templates; installation and validation remain operator-controlled.
+For normal deployment, the supplied service sets `PHM_LOCAL_HTTP=0`. Keep Gunicorn bound to loopback and put an HTTPS reverse proxy in front. It must overwrite `X-Forwarded-Proto` with the actual external scheme and preserve the Host header. Gunicorn trusts forwarded scheme headers only from loopback by default. Use a dedicated unprivileged service user; the application does not need sudo. The reviewed [HTTPS deployment guide](HTTPS-SETUP.md) includes nginx, IP-certificate issuance and automatic renewal templates; installation and validation remain operator-controlled.
 
 Rotate the access key locally:
 
@@ -130,6 +130,8 @@ node --test tests/test_ui.cjs
 ```
 
 Before deploying a change, run both the Python and UI commands above, then verify the served assets and affected behavior after deployment. Do not treat the Python suite alone as coverage for browser rendering.
+
+The real Linux loopback ICMP checks require OS permission to open unprivileged ping sockets. They are skipped for a protocol only if the environment denies that permission; mocked probe behavior is tested independently.
 
 See [REVIEW.md](REVIEW.md) for independent reviews, deployment verification and known limits. Certificate onboarding, ping reporting, public HTTPS deployment, sidebar host sorting, RAM fallback and the version header have completed independent review. Keep local HTTP development loopback-only; follow [HTTPS-SETUP.md](HTTPS-SETUP.md) for public deployment.
 

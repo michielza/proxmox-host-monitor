@@ -17,12 +17,16 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.text = ""; this.children = children; }
   setAttribute(name, value) { this.attributes[name] = value; }
+  reset() {}
+  focus() {}
 }
 
-function app() {
+function app({runSamples = false} = {}) {
   const elements = new Map();
+  const delays = [];
   const context = vm.createContext({
     Intl, Date, clearTimeout, AbortController,
+    setTimeout(_callback, delay) { delays.push(delay); return delays.length; },
     document: {
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -37,9 +41,10 @@ function app() {
   assert.ok(startup > 0, "startup boundary must exist");
   vm.runInContext(source.slice(0, startup), context);
   // Disable only chart geometry and network sampling, outside this test's scope.
-  vm.runInContext("drawGraphs = () => {}; sample = () => {}; state.selected = {labels: {}};", context);
+  vm.runInContext("drawGraphs = () => {}; state.selected = {labels: {}};", context);
+  if (!runSamples) vm.runInContext("sample = () => {};", context);
   return {
-    context, elements,
+    context, elements, delays,
     run(code, input) { context.input = input; return vm.runInContext(code, context); },
     get(id) { return context.document.getElementById(id); },
   };
@@ -76,6 +81,51 @@ test("missing and empty storage remain distinct", () => {
   assert.match(a.get("storage-body").textContent, /Storage unavailable/);
   a.run("renderStats(input)", stats([]));
   assert.equal(a.get("storage-body").textContent, "No visible storage entries.");
+});
+
+test("storage warning and critical thresholds clear when usage falls", () => {
+  const a = app();
+  const entries = [84, 85, 94, 95, 100, null].map((used, i) => ({
+    storage: `pool${i}`, used, total: 100, active: true,
+  }));
+  a.run("renderStats(input)", stats(entries));
+  const rows = a.get("storage-body").children;
+  assert.deepEqual(rows.map(row => row.className || ""), [
+    "", "storage-warning", "storage-warning", "storage-critical", "storage-critical", "",
+  ]);
+  assert.match(rows[1].children[4].textContent, /85% · warning/);
+  assert.match(rows[3].children[4].textContent, /95% · critical/);
+  assert.equal(rows[5].children[4].textContent, "—");
+  a.run("renderStats(input)", stats([{...entries[3], used: 10}]));
+  assert.equal(a.get("storage-body").children[0].className || "", "");
+});
+
+test("server refresh interval governs sampling, status and retry delay", async () => {
+  const a = app({runSamples: true});
+  a.run("state.csrf = 'token'; state.selected = {id: 'host1', labels: {}};");
+  const respond = data => a.run("fetch = ((data) => async () => ({ok: true, json: async () => data}))(input);", data);
+  const load = async interval => {
+    respond({hosts: [], refresh_seconds: interval});
+    await a.run("loadHosts()");
+  };
+  await load(5);
+  respond(stats([]));
+  await a.run("sample()");
+  assert.equal(a.delays.at(-1), 5000);
+  assert.equal(a.get("sample-note").textContent, "Updates every 5s while visible");
+  a.run("fetch = async () => ({ok: false, status: 502, json: async () => ({error: 'Unavailable'})});");
+  for (let i = 0; i < 3; i++) await a.run("sample()");
+  assert.equal(a.delays.at(-1), 30000);
+  assert.match(a.get("sample-note").textContent, /Retrying every 30s/);
+  respond(stats([]));
+  await a.run("sample()");
+  assert.equal(a.delays.at(-1), 5000);
+  await load(60);
+  a.run("state.failures = 2; fetch = async () => ({ok: false, status: 502, json: async () => ({error: 'Unavailable'})});");
+  await a.run("sample()");
+  assert.equal(a.delays.at(-1), 60000);
+  await load(0);
+  assert.equal(a.run("state.refreshSeconds"), 10);
 });
 
 const hosts = () => [
@@ -138,6 +188,38 @@ test("RAM uses available then free, accepts zero and rejects invalid values", ()
     a.run("renderStats(input)", stats([], {free: value, total: GiB, used: 1}));
     assert.equal(a.get("ram-value").textContent, "—");
   }
+});
+
+test("api reports readable errors for JSON, non-JSON and network failures", async () => {
+  const a = app();
+  const reply = (status, ok, body) => async () => ({status, ok, json: async () => JSON.parse(body)});
+  a.run("fetch = async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; };");
+  await assert.rejects(a.run('api("/api/hosts")'), error => error.name === "AbortError");
+  a.run("fetch = async () => ({ok: true, json: async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }});");
+  await assert.rejects(a.run('api("/api/hosts")'), error => error.name === "AbortError");
+  a.run("state.selected = {id: 'x'}; state.csrf = 'token';");
+  a.run("fetch = input;", reply(503, false, '{"error":"Configuration is unavailable."}'));
+  await assert.rejects(a.run('api("/api/hosts")'), /Configuration is unavailable\./);
+  a.run("fetch = input;", reply(502, false, "<html>Bad Gateway</html>"));
+  await assert.rejects(a.run('api("/api/hosts")'), /^Error: Request failed \(502\)\.$/);
+  a.run("fetch = async () => { throw new TypeError('Failed to fetch'); };");
+  await assert.rejects(a.run('api("/api/hosts")'), /Cannot reach the monitor\./);
+  a.run("fetch = input;", reply(200, true, "not json"));
+  await assert.rejects(a.run('api("/api/hosts")'), /unreadable response/);
+  a.run("fetch = input;", reply(200, true, '{"hosts":[]}'));
+  assert.deepEqual(await a.run('api("/api/hosts")'), {hosts: []});
+});
+
+test("api locks the view on 401 but keeps working for the login endpoint", async () => {
+  const a = app();
+  a.run("state.csrf = 'token'; $('shell').hidden = false;");
+  a.run("fetch = async () => ({status: 401, ok: false, json: async () => ({error: 'Access key required.'})});");
+  await assert.rejects(a.run('api("/api/hosts")'), /Access key required\./);
+  assert.equal(a.run("state.csrf"), "");
+  assert.equal(a.get("shell").hidden, true);
+  a.run("fetch = async () => ({status: 401, ok: false, json: async () => ({error: 'Incorrect access key.'})});");
+  await assert.rejects(a.run('api("/api/login", {method: "POST"})'), /Incorrect access key\./);
+  assert.equal(a.get("login").hidden, false);
 });
 
 test("version formatting and stale details reset when changing host", () => {

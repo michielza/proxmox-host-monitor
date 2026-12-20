@@ -1,7 +1,9 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const defaultRefreshSeconds = 10;
 const state = {hosts: [], selected: null, csrf: "", timer: null, controller: null,
-  samples: [], last: null, settings: false, busy: false, generation: 0, failures: 0};
+  samples: [], last: null, settings: false, busy: false, generation: 0, failures: 0,
+  refreshSeconds: defaultRefreshSeconds};
 let certificateTicket = "";
 let certificateGeneration = 0;
 let caPem = "";
@@ -25,12 +27,32 @@ function labels(target, host, key) {
   const value = host.labels?.[key];
   if (value) target.append(node("span", value, "label"));
 }
+async function readJson(response) {
+  try {
+    const data = await response.json();
+    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    return null;
+  }
+}
+function errorMessage(response, data) {
+  if (data && typeof data.error === "string" && data.error) return data.error;
+  return `Request failed (${response.status}).`;
+}
 async function api(path, options = {}) {
   const headers = {"Content-Type": "application/json", "X-CSRF-Token": state.csrf};
-  const response = await fetch(path, {...options, headers, cache: "no-store", credentials: "same-origin"});
-  const data = await response.json();
+  let response;
+  try {
+    response = await fetch(path, {...options, headers, cache: "no-store", credentials: "same-origin"});
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("Cannot reach the monitor.");
+  }
+  const data = await readJson(response);
   if (response.status === 401 && path !== "/api/login") lock();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(errorMessage(response, data));
+  if (!data) throw new Error("The monitor returned an unreadable response.");
   return data;
 }
 function stop() {
@@ -90,6 +112,9 @@ function renderTree() {
 async function loadHosts() {
   const data = await api("/api/hosts");
   state.hosts = data.hosts;
+  const interval = data.refresh_seconds;
+  state.refreshSeconds = Number.isInteger(interval) && interval > 0 && interval <= 2147483
+    ? interval : defaultRefreshSeconds;
   renderTree();
   renderSettingsList();
 }
@@ -115,6 +140,7 @@ function selectHost(host) {
   $("storage-body").replaceChildren();
   $("cpu-bar").value = 0; $("ram-bar").value = 0;
   $("updated").textContent = "Waiting for first sample";
+  $("sample-note").textContent = `Updates every ${state.refreshSeconds}s while visible`;
   $("connection").className = ""; $("connection").textContent = "Connecting…";
   $("ping-note").textContent = "Waiting for an ICMP sample from the monitor.";
   drawGraphs(); renderTree(); sample();
@@ -146,9 +172,12 @@ function renderStats(data) {
     const tags = node("div", undefined, "labels"); labels(tags, state.selected, `storage:${storage.storage}`); name.append(tags);
     if (!storage.active) name.append(node("span", " · inactive", "fine"));
     const usage = percent(storage.used, storage.total);
+    const severity = usage >= 95 ? "critical" : usage >= 85 ? "warning" : "";
+    if (severity) row.className = `storage-${severity}`;
     const barCell = node("td");
     const bar = node("progress"); bar.max = 100; bar.value = usage || 0; bar.setAttribute("aria-label", `${storage.storage} usage`);
-    barCell.append(bar, node("span", `${fmt(usage)}%`, "fine"));
+    const usageText = usage === null ? "—" : `${fmt(usage)}%${severity ? ` · ${severity}` : ""}`;
+    barCell.append(bar, node("span", usageText, "fine storage-usage"));
     row.append(name, node("td", storage.type || "—"), node("td", `${bytes(storage.used)} / ${bytes(storage.total)}`), node("td", bytes(storage.avail), "available"), barCell);
     $("storage-body").append(row);
   }
@@ -177,8 +206,12 @@ function renderStats(data) {
   const errors = Object.entries(data.errors).map(([key, value]) => `${key}: ${value}`);
   $("stats-error").hidden = !errors.length;
   $("stats-error").textContent = errors.join(" ");
-  state.samples.push({t: data.sampled_at * 1000, cpu, ram, ping: data.ping_ms});
-  state.samples = state.samples.filter(s => s.t >= Date.now() - 300000).slice(-31);
+  recordSample({t: data.sampled_at * 1000, cpu, ram, ping: data.ping_ms});
+}
+function recordSample(sample) {
+  state.samples.push(sample);
+  const limit = Math.max(31, Math.ceil(300 / state.refreshSeconds) + 1);
+  state.samples = state.samples.filter(s => s.t >= Date.now() - 300000).slice(-limit);
   drawGraphs();
 }
 function drawGraph(id, field, max) {
@@ -201,7 +234,7 @@ function drawGraph(id, field, max) {
   }
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    if (!num(s[field]) || (i && s.t - samples[i - 1].t > 20000)) flush();
+    if (!num(s[field]) || (i && s.t - samples[i - 1].t > state.refreshSeconds * 2000)) flush();
     if (num(s[field])) segment.push([Math.max(0, 300 - (now - s.t) / 1000), 60 - Math.max(0, Math.min(1, s[field] / scale)) * 56]);
   }
   flush();
@@ -224,15 +257,14 @@ async function sample() {
     $("connection").textContent = state.last ? "● Stale · last successful readings retained" : "● Unavailable";
     $("connection").className = "bad";
     $("stats-error").hidden = false; $("stats-error").textContent = error.message;
-    state.samples.push({t: Date.now(), cpu: null, ram: null, ping: null});
-    state.samples = state.samples.filter(s => s.t >= Date.now() - 300000).slice(-31);
-    drawGraphs();
+    recordSample({t: Date.now(), cpu: null, ram: null, ping: null});
   } finally {
     if (generation === state.generation) {
       state.busy = false; state.controller = null; $("refresh").disabled = false;
-      const delay = state.failures >= 3 ? 30000 : 10000;
-      $("sample-note").textContent = state.failures >= 3 ? "Retrying every 30s · Refresh to try now" : "Updates every 10s while visible";
-      if (!document.hidden && !state.settings && state.csrf) state.timer = setTimeout(sample, delay);
+      const retrying = state.failures >= 3;
+      const seconds = retrying ? Math.max(30, state.refreshSeconds) : state.refreshSeconds;
+      $("sample-note").textContent = retrying ? `Retrying every ${seconds}s · Refresh to try now` : `Updates every ${seconds}s while visible`;
+      if (!document.hidden && !state.settings && state.csrf) state.timer = setTimeout(sample, seconds * 1000);
     }
   }
 }
@@ -351,9 +383,9 @@ function showSettings() {
   $("breadcrumb").textContent = "Configuration"; renderSettingsList(); editHost();
 }
 async function unlock() {
-  $("login").hidden = true; $("shell").hidden = false;
   $("search").value = "";
   await loadHosts();
+  $("login").hidden = true; $("shell").hidden = false;
   if (state.hosts.length) selectHost(firstHostInTree());
   else { $("empty").hidden = false; $("overview").hidden = true; $("settings").hidden = true; }
 }
@@ -398,14 +430,15 @@ $("delete-host").onclick = async () => {
 };
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {stop(); $("sample-note").textContent="Paused while hidden";}
-  else {$("sample-note").textContent="Updates every 10s while visible"; sample();}
+  else {$("sample-note").textContent=`Updates every ${state.refreshSeconds}s while visible`; sample();}
 });
 (async () => {
   try {
     const response = await fetch("/api/session", {cache: "no-store"});
-    const data = await response.json();
-    if (response.ok && data.authenticated) {state.csrf = data.csrf; await unlock();}
+    const data = await readJson(response);
+    if (response.ok && data?.authenticated) {state.csrf = data.csrf; await unlock();}
     else if (response.status === 401) lock();
-    else throw new Error(data.error || "Cannot load monitor.");
+    else if (response.ok && !data) throw new Error("The monitor returned an unreadable response.");
+    else throw new Error(errorMessage(response, data));
   } catch (error) {$("startup-error").hidden=false; $("startup-error").textContent=error.message;}
 })();

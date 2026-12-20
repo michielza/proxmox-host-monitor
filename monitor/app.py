@@ -10,6 +10,7 @@ from functools import wraps
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, render_template, request, session
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
 from monitor.config import ConfigError, Store, public_host, validate_host
@@ -67,6 +68,19 @@ def create_app(config_path=None):
     @app.errorhandler(ConfigError)
     def config_unavailable(error):
         return jsonify(error=str(error)), 503
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        # Every API response is JSON, including framework 404/405/413 errors.
+        if not (request.path == "/api" or request.path.startswith("/api/")):
+            return error
+        messages = {404: "Not found.", 405: "Method not allowed.",
+                    413: "Request body is too large. Shorten the input and try again.",
+                    500: "Unexpected server error. Check the monitor's logs."}
+        response = error.get_response()
+        response.set_data(app.json.dumps({"error": messages.get(error.code, "Request could not be processed.")}))
+        response.content_type = "application/json"
+        return response
 
     def version():
         return hashlib.sha256(store.load()["access_key_hash"].encode()).hexdigest()
@@ -250,31 +264,37 @@ def create_app(config_path=None):
             return jsonify(error=str(exc), kind=exc.kind), 502
         except (TypeError, KeyError, AttributeError):
             return jsonify(error="Unexpected Proxmox response. Check the node and API version."), 502
-        with store.transaction():
-            current = store.load()
-            latest = next((h for h in current["hosts"] if h["id"] == host["id"]), None)
-            if latest != old:
-                return jsonify(error="This server changed while testing. Reload its settings and try again."), 409
-            if not old and len(current["hosts"]) >= 200:
-                return jsonify(error="Limit of 200 servers reached."), 400
-            try:
-                host["ca_file"] = trust.persist(choice)
-            except ValueError as exc:
-                return jsonify(error=str(exc)), 400
-            current["hosts"] = [h for h in current["hosts"] if h["id"] != host["id"]] + [host]
-            store.write(current)
+        try:
+            with store.transaction():
+                current = store.load()
+                latest = next((h for h in current["hosts"] if h["id"] == host["id"]), None)
+                if latest != old:
+                    return jsonify(error="This server changed while testing. Reload its settings and try again."), 409
+                if not old and len(current["hosts"]) >= 200:
+                    return jsonify(error="Limit of 200 servers reached."), 400
+                try:
+                    host["ca_file"] = trust.persist(choice)
+                except ValueError as exc:
+                    return jsonify(error=str(exc)), 400
+                current["hosts"] = [h for h in current["hosts"] if h["id"] != host["id"]] + [host]
+                store.write(current)
+        except OSError:
+            return jsonify(error="Could not save the configuration. Ask the operator to check the private config file."), 503
         return jsonify(host=public_host(host))
 
     @app.delete("/api/hosts/<host_id>")
     @protected
     def delete_host(host_id):
-        with store.transaction():
-            current = store.load()
-            old_count = len(current["hosts"])
-            current["hosts"] = [h for h in current["hosts"] if h["id"] != host_id]
-            if len(current["hosts"]) == old_count:
-                return jsonify(error="Server not found."), 404
-            store.write(current)
+        try:
+            with store.transaction():
+                current = store.load()
+                old_count = len(current["hosts"])
+                current["hosts"] = [h for h in current["hosts"] if h["id"] != host_id]
+                if len(current["hosts"]) == old_count:
+                    return jsonify(error="Server not found."), 404
+                store.write(current)
+        except OSError:
+            return jsonify(error="Could not save the configuration. Ask the operator to check the private config file."), 503
         return jsonify(ok=True)
 
     return app
