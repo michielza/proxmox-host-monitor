@@ -131,6 +131,8 @@ node --test tests/test_ui.cjs
 
 Before deploying a change, run both the Python and UI commands above, then verify the served assets and affected behavior after deployment. Do not treat the Python suite alone as coverage for browser rendering.
 
+The real Linux loopback ICMP checks require OS permission to open unprivileged ping sockets. They are skipped for a protocol only if the environment denies that permission; mocked probe behavior is tested independently.
+
 See [REVIEW.md](REVIEW.md) for independent reviews, deployment verification and known limits. Certificate onboarding, ping reporting, public HTTPS deployment, sidebar host sorting, RAM fallback and the version header have completed independent review. Keep local HTTP development loopback-only; follow [HTTPS-SETUP.md](HTTPS-SETUP.md) for public deployment.
 
 ## License
